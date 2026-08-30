@@ -114,6 +114,24 @@ public Intent registerReceiver(@Nullable BroadcastReceiver receiver, IntentFilte
     };
   }
 
+  /**
+   * Receive a game file supplied by a third-party frontend while this
+   * single-instance activity is already running.
+   */
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+
+    if (intent != null && intent.getData() != null) {
+      String filename = intent.getData().getPath();
+      if (filename != null && !filename.isEmpty()) {
+        Log.v("OpenBOR", "Got filename from external launch: " + filename);
+        SDLActivity.onNativeDropFile(filename);
+      }
+    }
+  }
+
   @Override
   protected void onCreate(Bundle savedInstanceState) {
     // call parent's implementation

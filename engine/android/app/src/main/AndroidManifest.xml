@@ -30,29 +30,18 @@
                     android:hardwareAccelerated="true"
                     android:theme="@style/Theme.Custom">
         
-        <!--
-            NEW: LauncherActivity - This will be your app's entry point.
-            It handles file selection and then starts GameActivity.
-        -->
         <activity   android:exported="true"
-                    android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
-                    android:screenOrientation="landscape"
-                    android:name="org.openbor.engine.LauncherActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
-        <!--
-            MODIFIED: GameActivity - Now started by LauncherActivity.
-            The MAIN and LAUNCHER intent filters have been removed from here.
-        -->
-        <activity   android:exported="true"
+                    android:launchMode="singleInstance"
                     android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
                     android:screenOrientation="landscape"
                     android:name="org.openbor.engine.GameActivity">
-            <!-- No intent-filter for MAIN and LAUNCHER here anymore -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <!-- Deliberately no LAUNCHER category: frontends start this activity directly. -->
+                <category android:name="tv.ouya.intent.category.GAME" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <category android:name="android.intent.category.CAR_MODE" />
+            </intent-filter>
         </activity>
     </application>
 

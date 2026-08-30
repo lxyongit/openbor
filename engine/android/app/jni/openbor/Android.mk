@@ -55,6 +55,10 @@ LOCAL_MODULE    := openbor
 LOCAL_CFLAGS    := -g -O2 -Wall -Werror -Wno-unused-result -Wno-missing-braces -fsigned-char -fno-ident -freorder-blocks
 LOCAL_CFLAGS    += -DLINUX -DSDL=1 -DANDROID=1 -DTREMOR=1 -DWEBM=1
 LOCAL_CPPFLAGS  := ${LOCAL_CFLAGS}
+# The bundled arm64 static archives were not compiled with -fPIC.  Bind their
+# symbols inside libopenbor.so so AArch64 PC-relative references can be fully
+# resolved at link time instead of requiring dynamic text relocations.
+LOCAL_LDFLAGS   := -Wl,-Bsymbolic
 
 LOCAL_C_INCLUDES  :=  \
 	$(LOCAL_PATH)/src/ \
