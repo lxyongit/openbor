@@ -1098,7 +1098,13 @@ int openreadaheadpackfile(const char *filename, const char *packfilename, int re
 
     node = List_GetNodeByName(filenamelist, target);
     if(!node)  {
-        return -1;
+        /*
+        * Some legacy PAK tools produce path table entries that the cache
+        * index cannot represent exactly. Fall back to the direct reader,
+        * which performs the same normalized, case-insensitive lookup used
+        * by older OpenBOR releases.
+        */
+        return openPackfile(filename, packfilename);
     }
 
     header_position = (size_t)node->value & ~USED_FLAG;
@@ -1108,12 +1114,12 @@ int openreadaheadpackfile(const char *filename, const char *packfilename, int re
     data_size = packfile_cached_data_size(header_position);
     if(!packfile_cached_data_range_is_valid(data_offset, data_size) ||
        !packfile_asset_size_is_supported(data_size, target))  {
-        return -1;
+        return openPackfile(filename, packfilename);
     }
 
     virtual_file_descriptor = packfile_acquire_handle(PACKFILE_HANDLE_CACHED);
     if(virtual_file_descriptor < 0)  {
-        return -1;
+        return openPackfile(filename, packfilename);
     }
 
     handle_record = packfile_handle_get_type(&packfile_handle_table, virtual_file_descriptor, PACKFILE_HANDLE_CACHED);
@@ -1123,7 +1129,7 @@ int openreadaheadpackfile(const char *filename, const char *packfilename, int re
 
     if(!update_filecache_vfd(virtual_file_descriptor))  {
         packfile_handle_release(&packfile_handle_table, virtual_file_descriptor);
-        return -1;
+        return openPackfile(filename, packfilename);
     }
 
     if(prebuffersize > 0)  {

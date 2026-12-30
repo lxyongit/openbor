@@ -1,8 +1,39 @@
 #include "jniutils.h"
 #include <jni.h>
+#include <string.h>
 #include "SDL.h"
 
 #define ACTIVITY_CLS_NAME "GameActivity"
+
+void jniutils_get_incoming_pak_path(char* buffer)
+{
+  buffer[0] = '\0';
+
+  JNIEnv *env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+  jobject activity = (jobject)SDL_AndroidGetActivity();
+  jclass cls = env->GetObjectClass(activity);
+  jmethodID methodId = env->GetStaticMethodID(
+      cls, "jni_get_incoming_pak_path", "()Ljava/lang/String;");
+
+  if (methodId != NULL)
+  {
+    jstring path = static_cast<jstring>(env->CallStaticObjectMethod(cls, methodId));
+    if (path != NULL)
+    {
+      const char *value = env->GetStringUTFChars(path, NULL);
+      if (value != NULL)
+      {
+        strncpy(buffer, value, 4095);
+        buffer[4095] = '\0';
+        env->ReleaseStringUTFChars(path, value);
+      }
+      env->DeleteLocalRef(path);
+    }
+  }
+
+  env->DeleteLocalRef(cls);
+  env->DeleteLocalRef(activity);
+}
 
 void jniutils_vibrate_device()
 {
@@ -25,4 +56,3 @@ void jniutils_vibrate_device()
   env->DeleteLocalRef(cls);
   env->DeleteLocalRef(activity);
 }
-

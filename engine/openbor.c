@@ -21931,7 +21931,13 @@ int load_models()
 
     update_loading(&loadingbg[0], -1, 1); // initialize the update screen
 
-    if(custModels != NULL)
+    /*
+    * Loading-screen setup may run before this read. Rebuild the default path
+    * here so legacy modules without a custom model list cannot inherit an
+    * empty path. A configured non-empty custom list still takes precedence.
+    */
+    strcpy(filename, "data/models.txt");
+    if(custModels != NULL && custModels[0] != '\0')
     {
         strcpy(filename, "data/");
         strcat(filename, custModels);

@@ -11,6 +11,9 @@
 #include "ram.h"
 #include "video.h"
 #include "menu.h"
+#ifdef ANDROID
+#include "jniutils.h"
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -121,9 +124,23 @@ int main(int argc, char *argv[])
 	dirExists(logsDir, 1);
 	dirExists(screenShotsDir, 1);
 
-   // Test command line argument to launch MOD
    int romArg = 0;
-   if(argc == 2) {
+
+#ifdef ANDROID
+   {
+      char incomingPakPath[4096] = {""};
+      jniutils_get_incoming_pak_path(incomingPakPath);
+      if (strlen(incomingPakPath) > 0) {
+         strncpy(packfile, incomingPakPath, MAX_FILENAME_LEN - 1);
+         packfile[MAX_FILENAME_LEN - 1] = '\0';
+         romArg = 1;
+         printf("OpenBOR: loading incoming pak: %s\n", packfile);
+      }
+   }
+#endif
+
+   // Test command line argument to launch MOD.
+   if(!romArg && argc == 2) {
       memcpy(packfile, argv[1], strlen(argv[1]));
       if(fileExists(packfile)) {
          romArg = 1;
@@ -142,4 +159,3 @@ int main(int argc, char *argv[])
 	borExit(0);
 	return 0;
 }
-

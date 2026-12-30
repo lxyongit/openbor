@@ -22,18 +22,23 @@ package org.openbor.engine;
 
 import org.libsdl.app.SDLActivity;
 
+import android.Manifest;
 import android.util.Log;
 import android.os.Bundle;
 import android.content.Context;
 import android.os.Build;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.PowerManager;
 import android.os.PowerManager.WakeLock; // Explicitly import WakeLock if you want to be specific, or keep PowerManager.*
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.WindowManager;
 import android.os.Vibrator;
 import android.os.VibrationEffect;
+import android.widget.Toast;
 
 import android.content.BroadcastReceiver;
 import android.content.Intent;
@@ -47,9 +52,19 @@ import org.jetbrains.annotations.Nullable;
  */
 public class GameActivity extends SDLActivity {
 
+  private static final int STORAGE_PERMISSION_CODE = 23;
+  private static final int MANAGE_STORAGE_PERMISSION_CODE = 24;
+
   //White Dragon: added statics
   protected static WakeLock wakeLock;
   protected static View decorView;
+  private boolean waitingForManageStoragePermission;
+  private static String pendingPakPath = "";
+
+  /** Read by the native startup code before it selects the game pak. */
+  public static String jni_get_incoming_pak_path() {
+    return pendingPakPath;
+  }
 
 //needed to fix sdk 34+ crashing
 @Override
@@ -122,21 +137,121 @@ public Intent registerReceiver(@Nullable BroadcastReceiver receiver, IntentFilte
   protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
     setIntent(intent);
+    rememberIncomingGameFile(intent);
 
+    if (hasStorageAccess()) {
+      dispatchIncomingGameFile(intent);
+    } else {
+      ensureStorageAccess();
+    }
+  }
+
+  private void dispatchIncomingGameFile(Intent intent) {
     if (intent != null && intent.getData() != null) {
       String filename = intent.getData().getPath();
       if (filename != null && !filename.isEmpty()) {
+        pendingPakPath = filename;
         Log.v("OpenBOR", "Got filename from external launch: " + filename);
         SDLActivity.onNativeDropFile(filename);
       }
     }
   }
 
+  private void rememberIncomingGameFile(Intent intent) {
+    if (intent == null || intent.getData() == null) {
+      return;
+    }
+
+    String filename = intent.getData().getPath();
+    if (filename != null && !filename.isEmpty()) {
+      pendingPakPath = filename;
+      Log.v("OpenBOR", "Pending external game file: " + filename);
+    }
+  }
+
+  private boolean hasStorageAccess() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      return android.os.Environment.isExternalStorageManager();
+    }
+
+    return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+        checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+  }
+
+  private void ensureStorageAccess() {
+    if (hasStorageAccess()) {
+      return;
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      requestManageStoragePermission();
+      return;
+    }
+
+    requestPermissions(
+        new String[] {
+          Manifest.permission.READ_EXTERNAL_STORAGE,
+          Manifest.permission.WRITE_EXTERNAL_STORAGE
+        },
+        STORAGE_PERMISSION_CODE);
+  }
+
+  private void requestManageStoragePermission() {
+    if (waitingForManageStoragePermission) {
+      return;
+    }
+
+    waitingForManageStoragePermission = true;
+    Toast.makeText(this, "Please grant All files access to load external game files.", Toast.LENGTH_LONG).show();
+
+    Intent settingsIntent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+    settingsIntent.setData(Uri.parse("package:" + getPackageName()));
+    try {
+      startActivityForResult(settingsIntent, MANAGE_STORAGE_PERMISSION_CODE);
+    } catch (Exception e) {
+      try {
+        startActivityForResult(
+            new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+            MANAGE_STORAGE_PERMISSION_CODE);
+      } catch (Exception fallbackException) {
+        waitingForManageStoragePermission = false;
+        Toast.makeText(this, "Unable to open All files access settings.", Toast.LENGTH_LONG).show();
+      }
+    }
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+
+    if (requestCode == STORAGE_PERMISSION_CODE && hasStorageAccess()) {
+      dispatchIncomingGameFile(getIntent());
+    }
+  }
+
+  @Override
+  protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    super.onActivityResult(requestCode, resultCode, data);
+
+    if (requestCode == MANAGE_STORAGE_PERMISSION_CODE) {
+      waitingForManageStoragePermission = false;
+      if (hasStorageAccess()) {
+        dispatchIncomingGameFile(getIntent());
+      } else {
+        Toast.makeText(this, "All files access is required to load external game files.", Toast.LENGTH_LONG).show();
+      }
+    }
+  }
+
   @Override
   protected void onCreate(Bundle savedInstanceState) {
+    // SDL starts the native main thread during its setup. Preserve the incoming
+    // pak path before that thread chooses the game to load.
+    rememberIncomingGameFile(getIntent());
     // call parent's implementation
     super.onCreate(savedInstanceState);
     Log.v("OpenBOR", "onCreate called");
+    ensureStorageAccess();
     //msmalik681 copy pak for custom apk and notify is paks folder empty
    // CopyPak();
 

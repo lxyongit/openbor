@@ -18,6 +18,14 @@
         android:name="android.hardware.type.pc"
         android:required="false" />
 
+    <!-- Shared game files selected by third-party frontends. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- Allow access to the vibrator -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- CRxTRDude - Allows the use of a wake lock -->
@@ -29,6 +37,11 @@
                     android:allowBackup="true"
                     android:hardwareAccelerated="true"
                     android:theme="@style/Theme.Custom">
+
+        <!-- Obtain storage permission before GameActivity starts SDL/native code. -->
+        <activity   android:exported="true"
+                    android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
+                    android:name="org.openbor.engine.LaunchActivity" />
         
         <activity   android:exported="true"
                     android:launchMode="singleInstance"

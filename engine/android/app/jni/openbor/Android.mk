@@ -61,6 +61,7 @@ LOCAL_CPPFLAGS  := ${LOCAL_CFLAGS}
 LOCAL_LDFLAGS   := -Wl,-Bsymbolic
 
 LOCAL_C_INCLUDES  :=  \
+	$(LOCAL_PATH) \
 	$(LOCAL_PATH)/src/ \
 	$(LOCAL_PATH)/include/ \
 	$(LOCAL_PATH)/include/png \

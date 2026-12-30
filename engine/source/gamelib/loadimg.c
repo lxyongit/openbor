@@ -7,9 +7,8 @@
  */
 
 /*
-* Functions to load PNG images into 
-* screens or bitmaps. Legacy BMP, PCX, 
-* and still GIF support removed 2026-06-01.
+ * Functions to load PNG and GIF images into
+ * screens or bitmaps.
 *
 * Last update: 2026-06-01 by Damon V. Caskey.
 * Now loading to screens or bitmaps,
@@ -596,11 +595,342 @@ readpng_abort:
     return 0;
 }
 
+// ============================== GIF loading ===============================
+
+#pragma pack(push, 1)
+typedef struct gif_header {
+    char magic[6];
+    uint16_t width;
+    uint16_t height;
+    unsigned char flags;
+    unsigned char background;
+    unsigned char aspect;
+} gif_header;
+
+typedef struct gif_image_descriptor {
+    uint16_t left;
+    uint16_t top;
+    uint16_t width;
+    uint16_t height;
+    unsigned char flags;
+} gif_image_descriptor;
+#pragma pack(pop)
+
+static gif_header gif_image_header;
+
+static int gif_read_byte(int handle, unsigned char *value) {
+    return readpackfile(handle, value, 1) == 1;
+}
+
+static int gif_read_palette(int handle, unsigned char *palette, int color_count) {
+    unsigned char source[256 * 3];
+    int index;
+
+    if(color_count < 1 || color_count > 256 ||
+       readpackfile(handle, source, color_count * 3) != color_count * 3) {
+        return 0;
+    }
+
+    if(!palette) {
+        return 1;
+    }
+
+    memset(palette, 0, PAL_BYTES);
+    if(PAL_BYTES == 768) {
+        memcpy(palette, source, color_count * 3);
+    } else if(PAL_BYTES == 1024) {
+        for(index = 0; index < color_count; index++) {
+            ((uint32_t *)palette)[index] = colour32(
+                source[index * 3], source[index * 3 + 1], source[index * 3 + 2]);
+        }
+    } else if(PAL_BYTES == 512) {
+        for(index = 0; index < color_count; index++) {
+            ((uint16_t *)palette)[index] = colour16(
+                source[index * 3], source[index * 3 + 1], source[index * 3 + 2]);
+        }
+    }
+
+    return 1;
+}
+
+static int gif_skip_subblocks(int handle) {
+    unsigned char block_size;
+
+    do {
+        if(!gif_read_byte(handle, &block_size)) {
+            return 0;
+        }
+        if(block_size && seekpackfile(handle, block_size, SEEK_CUR) < 0) {
+            return 0;
+        }
+    } while(block_size);
+
+    return 1;
+}
+
+static int gif_read_subblocks(int handle, unsigned char **data, size_t *size) {
+    unsigned char block_size;
+    unsigned char *expanded = NULL;
+    size_t capacity = 0;
+    size_t length = 0;
+
+    *data = NULL;
+    *size = 0;
+
+    for(;;) {
+        if(!gif_read_byte(handle, &block_size)) {
+            free(expanded);
+            return 0;
+        }
+        if(!block_size) {
+            break;
+        }
+        if(length > SIZE_MAX - block_size) {
+            free(expanded);
+            return 0;
+        }
+        if(length + block_size > capacity) {
+            size_t new_capacity = capacity ? capacity * 2 : 512;
+            unsigned char *resized;
+
+            while(new_capacity < length + block_size) {
+                if(new_capacity > SIZE_MAX / 2) {
+                    free(expanded);
+                    return 0;
+                }
+                new_capacity *= 2;
+            }
+            resized = realloc(expanded, new_capacity);
+            if(!resized) {
+                free(expanded);
+                return 0;
+            }
+            expanded = resized;
+            capacity = new_capacity;
+        }
+        if(readpackfile(handle, expanded + length, block_size) != block_size) {
+            free(expanded);
+            return 0;
+        }
+        length += block_size;
+    }
+
+    *data = expanded;
+    *size = length;
+    return 1;
+}
+
+static int gif_write_index(
+    unsigned char *pixels,
+    int destination_width,
+    int destination_height,
+    const gif_image_descriptor *image,
+    int *x,
+    int *y,
+    int *pass,
+    unsigned char value
+) {
+    static const int interlace_start[] = {0, 4, 2, 1};
+    static const int interlace_step[] = {8, 8, 4, 2};
+
+    if(*x >= image->width) {
+        *x = 0;
+        if(image->flags & 0x40) {
+            *y += interlace_step[*pass];
+            while(*y >= image->height && ++*pass < 4) {
+                *y = interlace_start[*pass];
+            }
+        } else {
+            ++*y;
+        }
+    }
+
+    if(*y >= image->height || image->left + *x >= destination_width ||
+       image->top + *y >= destination_height) {
+        return 0;
+    }
+
+    pixels[(image->top + *y) * destination_width + image->left + *x] = value;
+    ++*x;
+    return 1;
+}
+
+static int gif_decode_image(
+    const unsigned char *data,
+    size_t data_size,
+    unsigned char minimum_code_size,
+    unsigned char *pixels,
+    int destination_width,
+    int destination_height,
+    const gif_image_descriptor *image
+) {
+    uint16_t prefix[4096];
+    unsigned char suffix[4096];
+    unsigned char stack[4096];
+    size_t bit_offset = 0;
+    int clear_code;
+    int end_code;
+    int code_size;
+    int next_code;
+    int previous_code = -1;
+    unsigned char first = 0;
+    int x = 0;
+    int y = 0;
+    int pass = 0;
+
+    if(minimum_code_size < 2 || minimum_code_size > 8 || !data || !data_size) {
+        return 0;
+    }
+
+    clear_code = 1 << minimum_code_size;
+    end_code = clear_code + 1;
+    code_size = minimum_code_size + 1;
+    next_code = end_code + 1;
+
+    while(bit_offset + (size_t)code_size <= data_size * 8) {
+        int code = 0;
+        int stack_size = 0;
+        int decode_code;
+        int bit;
+
+        for(bit = 0; bit < code_size; bit++) {
+            code |= ((data[(bit_offset + bit) / 8] >> ((bit_offset + bit) % 8)) & 1) << bit;
+        }
+        bit_offset += code_size;
+
+        if(code == clear_code) {
+            code_size = minimum_code_size + 1;
+            next_code = end_code + 1;
+            previous_code = -1;
+            continue;
+        }
+        if(code == end_code) {
+            return 1;
+        }
+        if(code >= 4096 || (code >= next_code && previous_code < 0)) {
+            return 0;
+        }
+
+        decode_code = code;
+        if(code == next_code) {
+            stack[stack_size++] = first;
+            decode_code = previous_code;
+        }
+        while(decode_code >= clear_code) {
+            if(decode_code >= next_code || stack_size >= (int)sizeof(stack)) {
+                return 0;
+            }
+            stack[stack_size++] = suffix[decode_code];
+            decode_code = prefix[decode_code];
+        }
+        first = (unsigned char)decode_code;
+        stack[stack_size++] = first;
+
+        while(stack_size) {
+            if(!gif_write_index(
+                    pixels, destination_width, destination_height, image,
+                    &x, &y, &pass, stack[--stack_size])) {
+                return 0;
+            }
+        }
+
+        if(previous_code >= 0 && next_code < 4096) {
+            prefix[next_code] = (uint16_t)previous_code;
+            suffix[next_code++] = first;
+            if(next_code == (1 << code_size) && code_size < 12) {
+                ++code_size;
+            }
+        }
+        previous_code = code;
+    }
+
+    return 0;
+}
+
+static int opengif(const char *filename, const char *packfilename) {
+    closepng();
+    image_load_handle = openpackfile(filename, packfilename);
+    if(image_load_handle < 0 ||
+       readpackfile(image_load_handle, &gif_image_header, sizeof(gif_image_header)) != sizeof(gif_image_header) ||
+       memcmp(gif_image_header.magic, "GIF", 3) != 0) {
+        closepng();
+        return 0;
+    }
+
+    image_res.width = SwapLSB16(gif_image_header.width);
+    image_res.height = SwapLSB16(gif_image_header.height);
+    if(image_res.width <= 0 || image_res.height <= 0) {
+        closepng();
+        return 0;
+    }
+    return 1;
+}
+
+static int readgif(unsigned char *pixels, unsigned char *palette, int max_width, int max_height) {
+    unsigned char marker;
+    int global_color_count = 1 << ((gif_image_header.flags & 7) + 1);
+
+    if(gif_image_header.flags & 0x80) {
+        if(!gif_read_palette(image_load_handle, palette, global_color_count)) {
+            return 0;
+        }
+    }
+    if(!pixels) {
+        return 1;
+    }
+
+    while(gif_read_byte(image_load_handle, &marker)) {
+        if(marker == ';') {
+            return 1;
+        }
+        if(marker == '!') {
+            unsigned char extension_label;
+            if(!gif_read_byte(image_load_handle, &extension_label) || !gif_skip_subblocks(image_load_handle)) {
+                return 0;
+            }
+            continue;
+        }
+        if(marker == ',') {
+            gif_image_descriptor image;
+            unsigned char minimum_code_size;
+            unsigned char *compressed = NULL;
+            size_t compressed_size = 0;
+            int success;
+
+            if(readpackfile(image_load_handle, &image, sizeof(image)) != sizeof(image)) {
+                return 0;
+            }
+            image.left = SwapLSB16(image.left);
+            image.top = SwapLSB16(image.top);
+            image.width = SwapLSB16(image.width);
+            image.height = SwapLSB16(image.height);
+            if(!image.width || !image.height || image.left + image.width > max_width ||
+               image.top + image.height > max_height) {
+                return 0;
+            }
+            if(image.flags & 0x80) {
+                int local_color_count = 1 << ((image.flags & 7) + 1);
+                if(!gif_read_palette(image_load_handle, palette, local_color_count)) {
+                    return 0;
+                }
+            }
+            if(!gif_read_byte(image_load_handle, &minimum_code_size) ||
+               !gif_read_subblocks(image_load_handle, &compressed, &compressed_size)) {
+                free(compressed);
+                return 0;
+            }
+            success = gif_decode_image(
+                compressed, compressed_size, minimum_code_size, pixels, max_width, max_height, &image);
+            free(compressed);
+            return success;
+        }
+        return 0;
+    }
+
+    return 0;
+}
+
 // ============================== auto loading ===============================
-/*
-* Caskey, Damon V.
-* Simplified still image loader to PNG only 2026-06-01.
-*/
 
 /*
 * Image format currently opened by openimage().
@@ -609,6 +939,7 @@ readpng_abort:
 */
 typedef enum open_type_enum {
     OT_NONE = 0,
+    OT_GIF,
     OT_PNG
 } open_type_enum;
     
@@ -646,14 +977,14 @@ static const char *get_image_extension(const char *filename) {
 * Caskey, Damon V.
 * Original date and author unknown, reworked 2026-06-01.
 *
-* Opens a PNG image from disk or the active pack file and records the
+ * Opens a PNG or GIF image from disk or the active pack file and records the
 * detected image type for later readimage() and closeimage() calls.
 *
-* If filename already includes .png, only that exact file is tested.
+ * If filename already includes .png or .gif, only that exact file is tested.
 * This avoids opening a valid image more than once and leaking pack
 * file handles.
 *
-* If filename has no supported extension, .png is appended and tested.
+ * If filename has no supported extension, .gif and .png are tried in order.
 *
 * Returns 1 on success, or 0 if no supported image could be opened.
 */
@@ -687,6 +1018,15 @@ static int openimage(char *filename, char *packfile) {
 
     if(ext) {
 
+        if(stricmp(ext, ".gif") == 0) {
+            if(opengif(filename, packfile)) {
+                open_type = OT_GIF;
+                return 1;
+            }
+
+            return 0;
+        }
+
         if(stricmp(ext, ".png") == 0) {
 
             if(openpng(filename, packfile)) {
@@ -697,15 +1037,21 @@ static int openimage(char *filename, char *packfile) {
             return 0;
         }
 
-        printf("\n\n Error: Unsupported image format '%s' for file '%s'. Use non-interlaced indexed PNG images.\n", ext, filename);
+        printf("\n\n Error: Unsupported image format '%s' for file '%s'. Use GIF or non-interlaced indexed PNG images.\n", ext, filename);
         return 0;
     }
 
     /*
-    * No extension was supplied. Try PNG by appending .png.
+     * No extension was supplied. Try GIF and PNG by appending their extensions.
     * Return immediately on success so exactly one image 
     * handle remains active for readimage().
     */
+
+    snprintf(fnam, sizeof(fnam), "%s.gif", filename);
+    if(opengif(fnam, packfile)) {
+        open_type = OT_GIF;
+        return 1;
+    }
 
     snprintf(fnam, sizeof(fnam), "%s.png", filename);
     if(openpng(fnam, packfile)) {
@@ -722,6 +1068,10 @@ static int readimage(unsigned char *buf, unsigned char *pal, int maxwidth, int m
 
     switch(open_type)
     {
+    case OT_GIF:
+        result = readgif(buf, pal, maxwidth, maxheight);
+        break;
+
     case OT_PNG:
         result = readpng(buf, pal, maxwidth, maxheight);
 #ifdef VERBOSE
@@ -741,7 +1091,7 @@ static int readimage(unsigned char *buf, unsigned char *pal, int maxwidth, int m
 
 static void closeimage()
 {
-    if(open_type == OT_PNG)
+    if(open_type == OT_PNG || open_type == OT_GIF)
     {
         closepng();
     }

@@ -12,6 +12,7 @@ extern "C" {
  * Vibrate device
  */
 void jniutils_vibrate_device();
+void jniutils_get_incoming_pak_path(char* buffer);
 
 #ifdef __cplusplus
 }
